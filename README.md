@@ -24,7 +24,7 @@ brew install yt-dlp
 Дальше положите скилл к себе:
 
 ```bash
-git clone https://github.com/frhhr/youtube-transcript-skill ~/.claude/skills/youtube-transcript
+git clone https://github.com/grigorytal/youtube-transcript-skill ~/.claude/skills/youtube-transcript
 ```
 
 Всё. Claude Code подхватит его сам — скилл включается по смыслу запроса, звать по имени не нужно. Скажите «посмотри это видео» и киньте ссылку.
