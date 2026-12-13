@@ -10,13 +10,10 @@
 #                auto-detects the video's ORIGINAL language from YouTube
 #                metadata (preferring the "-orig" track over auto-translations).
 # Default (no --save): prints title/channel/url header, blank line, transcript.
-# Exit 2 = no subtitles available.
+# Exit 2 = the video has no captions (yt-dlp ran clean).
+# Exit 3 = yt-dlp not installed. Exit 4 = yt-dlp itself failed (real error on
+#          stderr: old build, network, block) – not a verdict on the video.
 set -euo pipefail
-
-command -v yt-dlp >/dev/null 2>&1 || {
-  echo "yt-dlp not found on PATH. Install it: brew install yt-dlp (macOS) or pipx install yt-dlp." >&2
-  exit 1
-}
 
 SAVE=0
 if [ "${1:-}" = "--save" ] || [ "${1:-}" = "-s" ]; then SAVE=1; shift; fi
@@ -28,13 +25,37 @@ CACHE="$HERE/.cache"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# yt-dlp binary: $YTDLP if set, else whatever is on PATH.
+YTDLP="${YTDLP:-$(command -v yt-dlp || true)}"
+[ -n "$YTDLP" ] || {
+  echo "YTDLP_MISSING: yt-dlp not found on PATH. Install it: brew install yt-dlp (macOS) or pipx install yt-dlp." >&2
+  exit 3
+}
+
+# Extra args for every call. Starts empty; switches to the web_embedded client
+# if YouTube answers 429 / "Sign in to confirm you're not a bot", which happens
+# after a burst of requests.
+EXTRA=()
+ERRLOG="$TMP/err.log"
+
+run_meta() {
+  "$YTDLP" ${EXTRA[@]+"${EXTRA[@]}"} --no-update --skip-download \
+    --print "%(title)s" --print "%(uploader)s" --print "%(language)s" --print "%(id)s" \
+    "$URL" 2>>"$ERRLOG" || true
+}
+
 # One metadata call, each field on its own line (robust: a "|||" or any other
 # character in the title can no longer corrupt the parse). Read portably so it
 # works on macOS' stock bash 3.2 (no mapfile/readarray).
-META="$(yt-dlp --skip-download \
-  --print "%(title)s" --print "%(uploader)s" --print "%(language)s" --print "%(id)s" \
-  "$URL" 2>/dev/null || true)"
-{ IFS= read -r TITLE; IFS= read -r UPLOADER; IFS= read -r DET_LANG; IFS= read -r VID; } <<EOF
+META="$(run_meta)"
+if [ -z "$META" ] && grep -qiE "429|not a bot|sign in to confirm" "$ERRLOG" 2>/dev/null; then
+  EXTRA=(--extractor-args "youtube:player_client=web_embedded")
+  META="$(run_meta)"
+fi
+TITLE=""; UPLOADER=""; DET_LANG=""; VID=""
+# `|| true`: with empty META the 2nd read hits EOF, and under `set -e` that
+# used to kill the script silently with exit 1 before any error was shown.
+{ IFS= read -r TITLE; IFS= read -r UPLOADER; IFS= read -r DET_LANG; IFS= read -r VID; } <<EOF || true
 $META
 EOF
 
@@ -51,8 +72,9 @@ print(l.split("-")[0] if l and l.upper()!="NA" else ("ru" if re.search(r"[А-Я�
 fi
 
 fetch() {
-  yt-dlp --write-subs --write-auto-subs --sub-langs "$1" --sub-format vtt \
-         --skip-download -o "$TMP/sub.%(ext)s" "$URL" >/dev/null 2>&1 || true
+  "$YTDLP" ${EXTRA[@]+"${EXTRA[@]}"} --no-update --write-subs --write-auto-subs \
+         --sub-langs "$1" --sub-format vtt \
+         --skip-download -o "$TMP/sub.%(ext)s" "$URL" >/dev/null 2>>"$ERRLOG" || true
 }
 
 pick() {
@@ -74,6 +96,13 @@ if [ -z "$VTT" ]; then
 fi
 
 if [ -z "$VTT" ]; then
+  # Distinguish "the video really has no captions" from "yt-dlp failed".
+  if grep -q "ERROR" "$ERRLOG" 2>/dev/null; then
+    echo "YTDLP_ERROR: yt-dlp failed, this is NOT proof the video has no captions:" >&2
+    grep "ERROR" "$ERRLOG" | sort -u | tail -3 >&2
+    echo "yt-dlp $("$YTDLP" --version 2>/dev/null) at $YTDLP – if it is old, update it (brew upgrade yt-dlp / pipx upgrade yt-dlp)" >&2
+    exit 4
+  fi
   echo "NO_SUBTITLES: no captions found for this video. Try passing an explicit --sub-langs (e.g. \".*\")." >&2
   exit 2
 fi
